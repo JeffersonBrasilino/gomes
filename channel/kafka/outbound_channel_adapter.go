@@ -67,8 +67,8 @@ func NewPublisherChannelAdapterBuilder(
 		10,
 		100,
 		1048576,
-		true,
-		0,
+		false,
+		-1,
 	}
 	return builder
 }
