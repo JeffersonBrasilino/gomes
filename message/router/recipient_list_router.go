@@ -71,7 +71,14 @@ func (r *recipientListRouter) Handle(
 		)
 	}
 
-	channel.Send(ctx, msg)
+	errSend := channel.Send(ctx, msg)
+	if errSend != nil {
+		return nil, fmt.Errorf(
+			"[recipient-list-router] failed to send message to channel %v: %w",
+			route,
+			errSend,
+		)
+	}
 
 	return msg, nil
 }

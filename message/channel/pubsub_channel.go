@@ -16,6 +16,7 @@ package channel
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/jeffersonbrasilino/gomes/message"
 )
@@ -23,9 +24,10 @@ import (
 // PubSubChannel implements a publish-subscribe messaging channel where messages
 // are broadcast to all registered subscribers.
 type PubSubChannel struct {
-	channel chan *message.Message
-	name    string
-	hasOpen bool
+	channel   chan *message.Message
+	name      string
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // NewPubSubChannel creates a new publish-subscribe channel instance.
@@ -39,25 +41,24 @@ func NewPubSubChannel(name string) *PubSubChannel {
 	return &PubSubChannel{
 		name:    name,
 		channel: make(chan *message.Message),
-		hasOpen: true,
+		done:    make(chan struct{}),
 	}
 }
 
 // Send publishes a message to all registered subscribers.
 //
 // Parameters:
+//   - ctx: context for cancellation control
 //   - msg: the message to be published
 //
 // Returns:
-//   - error: error if sending fails (typically nil)
+//   - error: error if the channel is closed or the context is cancelled
 func (p *PubSubChannel) Send(ctx context.Context, msg *message.Message) error {
-	if !p.hasOpen {
-		return fmt.Errorf("channel has not been opened")
-	}
-
 	select {
 	case p.channel <- msg:
 		return nil
+	case <-p.done:
+		return fmt.Errorf("channel has not been opened")
 	case <-ctx.Done():
 		return fmt.Errorf("context cancelled while sending message: %v", ctx.Err())
 	}
@@ -65,36 +66,38 @@ func (p *PubSubChannel) Send(ctx context.Context, msg *message.Message) error {
 
 // Subscribe registers one or more callback functions to receive published messages.
 // Each callback is executed in a separate goroutine for each received message.
+// The subscriber goroutine exits when the channel is closed.
 //
 // Parameters:
 //   - callable: variable number of functions to be called for each received message
 func (p *PubSubChannel) Subscribe(callable ...func(m *message.Message)) {
-	go func(ch <-chan *message.Message) {
+	go func() {
 		for {
-			m, hasOpen := <-ch
-			if !hasOpen {
-				p.hasOpen = false
-				break
-			}
-
-			for _, call := range callable {
-				go call(m)
+			select {
+			case <-p.done:
+				return
+			case m, ok := <-p.channel:
+				if !ok {
+					return
+				}
+				for _, call := range callable {
+					go call(m)
+				}
 			}
 		}
-	}(p.channel)
+	}()
 }
 
-// Unsubscribe closes the publish-subscribe channel and stops accepting new messages.
-// Existing subscribers will continue to process messages until the channel is empty.
+// Unsubscribe closes the publish-subscribe channel and stops accepting new
+// messages. It is idempotent and safe to call concurrently with Send: blocked
+// sends unblock with an error instead of panicking.
 //
 // Returns:
 //   - error: error if closing the channel fails (typically nil)
 func (p *PubSubChannel) Unsubscribe() error {
-	if !p.hasOpen {
-		return nil
-	}
-	p.hasOpen = false
-	close(p.channel)
+	p.closeOnce.Do(func() {
+		close(p.done)
+	})
 	return nil
 }
 

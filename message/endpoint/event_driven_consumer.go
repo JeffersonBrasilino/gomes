@@ -276,9 +276,14 @@ func (e *EventDrivenConsumer) sendToGateway(
 		return
 	default:
 	}
+	
+	parentCtx := ctx
+	if msg.GetContext() != nil {
+		parentCtx = msg.GetContext()
+	}
 
 	opCtx, cancel := context.WithTimeout(
-		ctx,
+		parentCtx,
 		time.Duration(e.processingTimeoutMilliseconds)*time.Millisecond,
 	)
 	defer cancel()
@@ -288,7 +293,7 @@ func (e *EventDrivenConsumer) sendToGateway(
 	var span otel.OtelSpan
 	if msg.GetContext() != nil {
 		opCtx, span = e.otelTrace.Start(
-			msg.GetContext(),
+			opCtx,
 			fmt.Sprintf("Receive message %s", header.Get(message.HeaderRoute)),
 			otel.WithMessagingSystemType(otel.MessageSystemTypeInternal),
 			otel.WithSpanOperation(otel.SpanOperationReceive),

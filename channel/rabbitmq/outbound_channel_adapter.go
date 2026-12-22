@@ -57,6 +57,8 @@ type outboundChannelAdapter struct {
 	exchangeRoutingKeys string
 	channelType         producerChannelType
 	otelTrace           otel.OtelTrace
+	confirms            chan amqp.Confirmation
+	returns             chan amqp.Return
 }
 
 // NewPublisherChannelAdapterBuilder creates a new RabbitMQ publishing channel
@@ -115,6 +117,8 @@ func NewOutboundChannelAdapter(
 	messageTranslator adapter.OutboundChannelMessageTranslator[*amqp.Publishing],
 	exchangeRoutingKeys string,
 	channelType producerChannelType,
+	confirms chan amqp.Confirmation,
+	returns chan amqp.Return,
 ) *outboundChannelAdapter {
 	return &outboundChannelAdapter{
 		producer:            producer,
@@ -123,6 +127,8 @@ func NewOutboundChannelAdapter(
 		exchangeRoutingKeys: exchangeRoutingKeys,
 		channelType:         channelType,
 		otelTrace:           otel.InitTrace("rabbitmq-outbound-channel-adapter"),
+		confirms:            confirms,
+		returns:             returns,
 	}
 }
 
@@ -318,12 +324,24 @@ func (b *publisherChannelAdapterBuilder) Build(
 		)
 	}
 
+	// Publisher confirm mode: the broker sends basic.ack/basic.nack for every
+	// publish. Without it, NotifyPublish never receives confirmations and the
+	// loss of a message between the socket and the broker's disk is silent.
+	if err := producer.Confirm(false); err != nil {
+		return nil, fmt.Errorf(
+			"[RabbitMQ-outbound-channel] failed to enable confirm mode: %w",
+			err,
+		)
+	}
+
 	adapter := NewOutboundChannelAdapter(
 		producer,
 		b.ChannelName(),
 		b.MessageTranslator(),
 		b.exchangeRoutingKeys,
 		b.channelType,
+		producer.NotifyPublish(make(chan amqp.Confirmation, 1)),
+		producer.NotifyReturn(make(chan amqp.Return, 1)),
 	)
 
 	return b.OutboundChannelAdapterBuilder.BuildOutboundAdapter(adapter)
@@ -347,8 +365,9 @@ func (a *outboundChannelAdapter) Name() string {
 //   - msg: the message to be published with headers and payload
 //
 // Returns:
-//   - error: error if context is cancelled, message translation fails, or
-//     publishing fails
+//   - error: error if context is cancelled, message translation fails,
+//     publishing fails, the broker nacks the message, the message is returned
+//     as unroutable, or the confirmation wait fails
 func (a *outboundChannelAdapter) Send(
 	ctx context.Context,
 	msg *message.Message,
@@ -387,11 +406,57 @@ func (a *outboundChannelAdapter) Send(
 		ctx,
 		channelName,
 		routingKey,
-		false, // mandatory
+		true,  // mandatory
 		false, // immediate
 		*msgToSend,
 	)
-	return err
+	if err != nil {
+		span.Error(err, err.Error())
+		return err
+	}
+
+	if errW := awaitConfirmation(ctx, a.confirms, a.returns); errW != nil {
+		span.Error(errW, errW.Error())
+		return errW
+	}
+
+	span.Success("message published to rabbitmq successfully")
+	return nil
+}
+
+// awaitConfirmation waits for the broker's outcome for a published mandatory
+// message: a basic.return (unroutable), a publisher confirmation (basic.ack /
+// basic.nack) or context cancellation. An unroutable mandatory message is
+// returned (basic.return) before its confirmation arrives, so both outcomes
+// must be observed to avoid reporting false success.
+func awaitConfirmation(
+	ctx context.Context,
+	confirms <-chan amqp.Confirmation,
+	returns <-chan amqp.Return,
+) error {
+	select {
+	case ret := <-returns:
+		return fmt.Errorf(
+			"[rabbitmq-outbound-channel] message returned as unroutable: %s",
+			ret.ReplyText,
+		)
+	case c := <-confirms:
+		if !c.Ack {
+			return fmt.Errorf("[rabbitmq-outbound-channel] message nacked by broker")
+		}
+		select {
+		case ret := <-returns: // return arrived alongside the ack
+			return fmt.Errorf(
+				"[rabbitmq-outbound-channel] message returned as unroutable: %s",
+				ret.ReplyText,
+			)
+		default:
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	return nil
 }
 
 // Close gracefully closes the RabbitMQ producer channel and releases

@@ -113,3 +113,82 @@ func TestActionHandleActivator_Handle(t *testing.T) {
 		})
 	}
 }
+
+// TestActionHandleActivator_Handle_ExternalMessageWithoutReplyChannel covers
+// B-02: messages coming from external consumers (Kafka/RabbitMQ) carry no
+// internal reply channel. The activator must resolve the reply channel name
+// and answer safely without a nil dereference panic.
+func TestActionHandleActivator_Handle_ExternalMessageWithoutReplyChannel(t *testing.T) {
+	cases := []struct {
+		description    string
+		payload        any
+		replyTo        string
+		expectError    bool
+		expectChanName string
+	}{
+		{
+			description: "valid action payload without reply channel",
+			payload:     &mockAction{name: "test"},
+		},
+		{
+			description: "nil payload without reply channel",
+			payload:     nil,
+			expectError: true,
+		},
+		{
+			description: "invalid contract payload without reply channel",
+			payload:     "not-an-action",
+			expectError: true,
+		},
+		{
+			description: "invalid json payload without reply channel",
+			payload:     []byte("{invalid json"),
+			expectError: true,
+		},
+		{
+			description:    "replyTo header names the result channel when no internal reply channel",
+			payload:        &mockAction{name: "test"},
+			replyTo:        "external-reply",
+			expectChanName: "external-reply",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+
+			actionHandler := &mockActionHandler{result: "ok"}
+			activator := handler.NewActionHandlerActivator(actionHandler)
+
+			// External consumer message: no WithInternalReplyChannel.
+			msgBuilder := message.NewMessageBuilder().
+				WithChannelName("channel").
+				WithMessageType(message.Command).
+				WithPayload(tc.payload)
+			if tc.replyTo != "" {
+				msgBuilder.WithReplyTo(tc.replyTo)
+			}
+
+			result, err := activator.Handle(context.Background(), msgBuilder.Build())
+
+			if tc.expectError && err == nil {
+				t.Error("expected error, got nil")
+			}
+			if !tc.expectError && err != nil {
+				t.Errorf("expected no error, got: %v", err)
+			}
+			if !tc.expectError && result == nil {
+				t.Fatal("expected result message, got nil")
+			}
+			if tc.expectError && result != nil {
+				t.Error("expected nil result message on error, got one")
+			}
+			if result == nil {
+				return
+			}
+			if got := result.GetHeader().Get(message.HeaderChannelName); got != tc.expectChanName {
+				t.Errorf("expected result channel name %q, got %q", tc.expectChanName, got)
+			}
+		})
+	}
+}

@@ -15,6 +15,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 
 	"github.com/jeffersonbrasilino/gomes/message"
@@ -104,13 +105,18 @@ func (s *deadLetter) Handle(
 
 	errDql := s.channel.Send(ctx, dlqMessage)
 	if errDql != nil {
+		dlqError := fmt.Errorf(
+			"[dead-letter-handler] message %s NOT delivered to DLQ %q: %w (original: %v)",
+			msg.GetHeader().Get(message.HeaderMessageId), s.channel.Name(), errDql, err)
+		
 		slog.Error("[dead-letter-handler] failed to send message to dead letter",
 			"messageId", msg.GetHeader().Get(message.HeaderMessageId),
-			"reason", errDql.Error(),
+			"reason", dlqError.Error(),
 			"dlqChannelName", s.channel.Name(),
 		)
-		span.Error(errDql, "[dead-letter-handler] failed to send message to dead letter")
-		return resultMessage, errDql
+		
+		span.Error(dlqError, "[dead-letter-handler] failed to send message to dead letter")
+		return resultMessage, dlqError
 	}
 
 	slog.Info("[dead-letter-handler] Sent message to dead letter",
