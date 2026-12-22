@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jeffersonbrasilino/gomes/container"
 	"github.com/jeffersonbrasilino/gomes/message"
@@ -44,6 +45,9 @@ type inboundChannelAdapter struct {
 	noWait            bool
 	args              amqp091.Table
 	stopTrigger       chan bool
+	// Concurrency (B-04): Close must be idempotent — double close of
+	// stopTrigger panics.
+	closeOnce sync.Once
 }
 
 // NewConsumerChannelAdapterBuilder creates a new RabbitMQ consumer channel
@@ -252,8 +256,10 @@ func (a *inboundChannelAdapter) Receive(
 // Returns:
 //   - error: error if closing fails (typically nil)
 func (a *inboundChannelAdapter) Close() error {
-	close(a.stopTrigger)
-	a.consumer.Close()
+	a.closeOnce.Do(func() {
+		close(a.stopTrigger)
+		a.consumer.Close()
+	})
 	return nil
 }
 

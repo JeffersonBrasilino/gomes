@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/jeffersonbrasilino/gomes/container"
@@ -24,6 +25,10 @@ import (
 	"github.com/jeffersonbrasilino/gomes/otel"
 	"github.com/segmentio/kafka-go"
 )
+
+// ErrChannelClosed signals that the adapter's internal channels were closed
+// and no more messages will be delivered (consumer stopped or shutdown).
+var ErrChannelClosed = errors.New("[kafka-inbound-channel] channel closed")
 
 // consumerChannelAdapterBuilder provides a builder pattern for creating
 // Kafka inbound channel adapters with connection and topic configuration.
@@ -44,6 +49,8 @@ type inboundChannelAdapter struct {
 	errorChannel      chan error
 	ctx               context.Context
 	cancelCtx         context.CancelFunc
+	wg                sync.WaitGroup
+	closeOnce         sync.Once
 	otelTrace         otel.OtelTrace
 }
 
@@ -470,6 +477,7 @@ func NewInboundChannelAdapter(
 		cancelCtx:         cancel,
 		otelTrace:         otel.InitTrace("kafka-inbound-channel-adapter"),
 	}
+	adp.wg.Add(1)
 	go adp.subscribeOnTopic()
 	return adp
 }
@@ -496,9 +504,15 @@ func (a *inboundChannelAdapter) Receive(ctx context.Context) (*message.Message, 
 		return nil, ctx.Err()
 	case <-a.ctx.Done():
 		return nil, a.ctx.Err()
-	case msg := <-a.messageChannel:
+	case msg, ok := <-a.messageChannel:
+		if !ok {
+			return nil, ErrChannelClosed
+		}
 		return msg, nil
-	case err := <-a.errorChannel:
+	case err, ok := <-a.errorChannel:
+		if !ok {
+			return nil, ErrChannelClosed
+		}
 		return nil, err
 	}
 }
@@ -509,18 +523,26 @@ func (a *inboundChannelAdapter) Receive(ctx context.Context) (*message.Message, 
 // Returns:
 //   - error: error if closing fails (typically nil)
 func (a *inboundChannelAdapter) Close() error {
-	a.cancelCtx()
-	a.consumer.Close()
-	close(a.messageChannel)
-	close(a.errorChannel)
+	a.closeOnce.Do(func() {
+		a.cancelCtx()
+		a.consumer.Close()
+		a.wg.Wait()
+	})
 	return nil
 }
 
 // subscribeOnTopic subscribes to the Kafka topic and processes incoming messages.
 // This method runs in a separate goroutine and continuously polls for messages,
 // translating them to the internal message format and sending them to the
-// message channel.
+// message channel. It owns the adapter's internal channels: when it exits it
+// closes them, so Close only needs to wait for this goroutine (B-04).
 func (a *inboundChannelAdapter) subscribeOnTopic() {
+	defer a.wg.Done()
+	defer func() {
+		close(a.messageChannel)
+		close(a.errorChannel)
+	}()
+
 	for {
 		select {
 		case <-a.ctx.Done():
@@ -531,14 +553,13 @@ func (a *inboundChannelAdapter) subscribeOnTopic() {
 
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) {
-				select {
-				case a.errorChannel <- err:
-				case <-a.ctx.Done():
-					return
-				}
-				continue
+				return
 			}
-			a.errorChannel <- err
+			select {
+			case a.errorChannel <- err:
+			case <-a.ctx.Done():
+				return
+			}
 			continue
 		}
 
