@@ -13,7 +13,9 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/jeffersonbrasilino/gomes/container"
@@ -443,7 +445,6 @@ func (c *consumerChannelAdapterBuilder) Build(
 	return c.InboundChannelAdapterBuilder.BuildInboundAdapter(adapter), nil
 }
 
-
 // NewInboundChannelAdapter creates a new Kafka inbound channel adapter instance.
 //
 // Parameters:
@@ -529,16 +530,27 @@ func (a *inboundChannelAdapter) subscribeOnTopic() {
 		msg, err := a.consumer.FetchMessage(a.ctx)
 
 		if err != nil {
-			if err == context.Canceled {
-				return
+			if errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) {
+				select {
+				case a.errorChannel <- err:
+				case <-a.ctx.Done():
+					return
+				}
+				continue
 			}
 			a.errorChannel <- err
+			continue
 		}
 
 		message, translateErr := a.messageTranslator.ToMessage(&msg)
 
 		if translateErr != nil {
-			a.errorChannel <- translateErr
+			select {
+			case a.errorChannel <- translateErr:
+			case <-a.ctx.Done():
+				return
+			}
+			continue
 		}
 
 		select {
