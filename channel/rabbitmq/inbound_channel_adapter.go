@@ -3,6 +3,7 @@ package rabbitmq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jeffersonbrasilino/gomes/container"
@@ -11,6 +12,10 @@ import (
 	"github.com/jeffersonbrasilino/gomes/otel"
 	"github.com/rabbitmq/amqp091-go"
 )
+
+// ErrChannelClosed signals that the adapter's internal channels were closed
+// and no more messages will be delivered (consumer stopped or shutdown).
+var ErrChannelClosed = errors.New("[rabbitmq-inbound-channel] channel closed")
 
 // consumerChannelAdapterBuilder provides a builder pattern for creating
 // RabbitMQ inbound channel adapters with connection and queue configuration.
@@ -228,9 +233,15 @@ func (a *inboundChannelAdapter) Receive(
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case msg := <-a.messageChannel:
+	case msg, ok := <-a.messageChannel:
+		if !ok {
+			return nil, ErrChannelClosed
+		}
 		return msg, nil
-	case err := <-a.errorChannel:
+	case err, ok := <-a.errorChannel:
+		if !ok {
+			return nil, ErrChannelClosed
+		}
 		return nil, err
 	}
 }
