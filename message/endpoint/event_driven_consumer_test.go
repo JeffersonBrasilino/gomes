@@ -2,6 +2,7 @@ package endpoint_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -152,6 +153,62 @@ func TestNewEventDrivenConsumerBuilder_Build(t *testing.T) {
 			t.Error("Expected EventDrivenConsumer instance to be nil")
 		}
 	})
+}
+
+// deadlineProbeHandler blocks until its processing context fires, recording
+// which error ended it — proving the configured processing timeout actually
+// reached the handler (B-06).
+type deadlineProbeHandler struct {
+	ctxErr chan error
+}
+
+func (h *deadlineProbeHandler) Handle(
+	ctx context.Context,
+	msg *message.Message,
+) (*message.Message, error) {
+	<-ctx.Done()
+	h.ctxErr <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+// TestEventDrivenConsumer_ProcessingTimeoutReachesHandler covers B-06: the
+// message context (trace propagation parent) and the configured processing
+// timeout must live on the SAME chain — a message WITH context must still
+// honor WithMessageProcessingTimeout.
+func TestEventDrivenConsumer_ProcessingTimeoutReachesHandler(t *testing.T) {
+	inChannel := channel.NewPointToPointChannel("in")
+	in := &fakeInboundAdapter{ch: inChannel}
+
+	probe := &deadlineProbeHandler{ctxErr: make(chan error, 1)}
+	gw := endpoint.NewGateway(probe, "", "")
+	consumer := endpoint.NewEventDrivenConsumer("ref", gw, in)
+	consumer.WithMessageProcessingTimeout(50)
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go consumer.Run(runCtx)
+
+	msg := message.NewMessageBuilder().
+		WithChannelName("in").
+		WithMessageType(message.Command).
+		WithPayload("payload").
+		WithContext(context.Background()).
+		Build()
+	if err := inChannel.Send(runCtx, msg); err != nil {
+		t.Fatalf("failed to send message: %v", err)
+	}
+
+	select {
+	case err := <-probe.ctxErr:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("expected the processing deadline to reach the handler, got: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("processing timeout did not reach the handler (B-06 regression)")
+	}
+
+	t.Cleanup(consumer.Stop)
 }
 
 func TestEventDrivenConsumer_Run(t *testing.T) {
