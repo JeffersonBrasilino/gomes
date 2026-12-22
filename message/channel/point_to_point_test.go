@@ -2,6 +2,7 @@ package channel_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/jeffersonbrasilino/gomes/message"
@@ -145,4 +146,54 @@ func TestReceive(t *testing.T) {
 			t.Error("Receive should return error if context is cancelled")
 		}
 	})
+}
+
+// TestPointToPoint_ConcurrentSendDuringClose covers B-03: concurrent Send
+// against Close must never panic ("send on closed channel") nor race on
+// shared state. Run with -race.
+func TestPointToPoint_ConcurrentSendDuringClose(t *testing.T) {
+	ch := channel.NewPointToPointChannel("race")
+	const senders = 50
+
+	errs := make(chan error, senders)
+	var wg sync.WaitGroup
+	for i := 0; i < senders; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ch.Send(context.Background(), &message.Message{})
+		}()
+	}
+
+	ch.Close()
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err == nil {
+			t.Error("send against closed channel should fail, got nil error")
+		}
+	}
+}
+
+// TestPointToPoint_CloseIsIdempotent covers B-03: Close must be safe to call
+// multiple times and concurrently without panicking.
+func TestPointToPoint_CloseIsIdempotent(t *testing.T) {
+	ch := channel.NewPointToPointChannel("idem")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := ch.Close(); err != nil {
+				t.Errorf("Close should not return error, got: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := ch.Send(context.Background(), &message.Message{}); err == nil {
+		t.Error("Send after close should return error")
+	}
 }

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jeffersonbrasilino/gomes/message"
 )
@@ -36,9 +37,10 @@ func PointToPointReferenceName(name string) string {
 // PointToPointChannel implements a point-to-point messaging channel where each message
 // is delivered to exactly one consumer.
 type PointToPointChannel struct {
-	name    string
-	channel chan *message.Message
-	hasOpen bool
+	name      string
+	channel   chan *message.Message
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // NewPointToPointChannel creates a new point-to-point channel instance.
@@ -52,7 +54,7 @@ func NewPointToPointChannel(name string) *PointToPointChannel {
 	return &PointToPointChannel{
 		name:    name,
 		channel: make(chan *message.Message),
-		hasOpen: true,
+		done:    make(chan struct{}),
 	}
 }
 
@@ -65,13 +67,11 @@ func NewPointToPointChannel(name string) *PointToPointChannel {
 // Returns:
 //   - error: Error if the channel is closed or context is cancelled
 func (c *PointToPointChannel) Send(ctx context.Context, msg *message.Message) error {
-	if !c.hasOpen {
-		return errors.New("channel has not been opened")
-	}
-
 	select {
 	case c.channel <- msg:
 		return nil
+	case <-c.done:
+		return errors.New("channel has not been opened")
 	case <-ctx.Done():
 		return fmt.Errorf("context cancelled while sending message: %v", ctx.Err())
 	}
@@ -79,51 +79,55 @@ func (c *PointToPointChannel) Send(ctx context.Context, msg *message.Message) er
 
 // Subscribe registers a callback function to process messages asynchronously.
 // The callback is executed in a separate goroutine for each received message.
+// The subscriber goroutine exits when the channel is closed.
 //
 // Parameters:
 //   - callable: The function to be called for each received message
 func (c *PointToPointChannel) Subscribe(callable func(m *message.Message)) {
-	go func(ch <-chan *message.Message) {
+	go func() {
 		for {
-			m, hasOpen := <-ch
-			if !hasOpen {
-				c.hasOpen = false
-				break
+			select {
+			case <-c.done:
+				return
+			case m, ok := <-c.channel:
+				if !ok {
+					return
+				}
+				go callable(m)
 			}
-			go callable(m)
 		}
-	}(c.channel)
+	}()
 }
 
-// Receive receives a single message from the channel and closes the channel after
-// receiving.
+// Receive receives a single message from the channel.
+//
+// Parameters:
+//   - ctx: Context for cancellation control
 //
 // Returns:
 //   - *message.Message: The received message
-//   - error: Error if the channel is closed or no message is available
+//   - error: Error if the channel is closed or the context is cancelled
 func (c *PointToPointChannel) Receive(ctx context.Context) (*message.Message, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case result, hasOpen := <-c.channel:
-		if !hasOpen {
-			c.hasOpen = false
-			return nil, errors.New("channel has not been opened")
-		}
+	case <-c.done:
+		return nil, errors.New("channel has not been opened")
+	case result := <-c.channel:
 		return result, nil
 	}
 }
 
-// Close gracefully closes the point-to-point channel and releases associated resources.
+// Close gracefully closes the point-to-point channel and releases associated
+// resources. It is idempotent and safe to call concurrently with Send/Receive:
+// blocked operations unblock with an error instead of panicking.
 //
 // Returns:
 //   - error: Error if closing the channel fails (typically nil)
 func (c *PointToPointChannel) Close() error {
-	if !c.hasOpen {
-		return nil
-	}
-	c.hasOpen = false
-	close(c.channel)
+	c.closeOnce.Do(func() {
+		close(c.done)
+	})
 	return nil
 }
 

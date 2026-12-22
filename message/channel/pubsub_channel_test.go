@@ -2,6 +2,7 @@ package channel_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,4 +94,54 @@ func TestPubSub_Subscribe(t *testing.T) {
 		ch.Send(ctx, msg)
 		ch.Unsubscribe()
 	})
+}
+
+// TestPubSub_ConcurrentSendDuringUnsubscribe covers B-03: concurrent Send
+// against Unsubscribe must never panic ("send on closed channel") nor race
+// on shared state. Run with -race.
+func TestPubSub_ConcurrentSendDuringUnsubscribe(t *testing.T) {
+	ch := channel.NewPubSubChannel("race")
+	const senders = 50
+
+	errs := make(chan error, senders)
+	var wg sync.WaitGroup
+	for i := 0; i < senders; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ch.Send(context.Background(), &message.Message{})
+		}()
+	}
+
+	ch.Unsubscribe()
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err == nil {
+			t.Error("send against closed channel should fail, got nil error")
+		}
+	}
+}
+
+// TestPubSub_UnsubscribeIsIdempotent covers B-03: Unsubscribe must be safe to
+// call multiple times and concurrently without panicking.
+func TestPubSub_UnsubscribeIsIdempotent(t *testing.T) {
+	ch := channel.NewPubSubChannel("idem")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := ch.Unsubscribe(); err != nil {
+				t.Errorf("Unsubscribe should not return error, got: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := ch.Send(context.Background(), &message.Message{}); err == nil {
+		t.Error("Send after Unsubscribe should return error")
+	}
 }
