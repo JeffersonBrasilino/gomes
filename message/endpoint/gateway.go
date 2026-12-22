@@ -293,7 +293,10 @@ func (g *Gateway) Execute(
 	go g.executeAsync(opCtx, responseChannel, msg)
 
 	select {
-	case result := <-responseChannel:
+	case result, ok := <-responseChannel:
+		if !ok {
+			return nil, opCtx.Err()
+		}
 		switch v := result.(type) {
 		case *message.Message:
 			return v.GetPayload(), nil
@@ -323,7 +326,7 @@ func (g *Gateway) executeAsync(
 
 	select {
 	case <-ctx.Done():
-		responseChannel <- ctx.Err()
+		return
 	default:
 	}
 
@@ -341,13 +344,16 @@ func (g *Gateway) executeAsync(
 
 	resultMessage, err := g.messageProcessor.Handle(ctx, messageToProcess.Build())
 	if err != nil {
-		responseChannel <- err
+		select {
+		case <-ctx.Done():
+			return
+		case responseChannel <- err:
+		}
 		return
 	}
 
 	select {
 	case <-ctx.Done():
-		responseChannel <- ctx.Err()
 		return
 	case responseChannel <- resultMessage:
 	}
