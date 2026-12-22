@@ -135,9 +135,12 @@ func (c *ActionHandleActivator[THandler, TInput, TOutput]) Handle(
 	var action TInput
 	action, ok := msg.GetPayload().(TInput)
 	resultMessageBuilder := message.NewMessageBuilder().
-		WithChannelName(msg.GetInternalReplyChannel().Name()).
 		WithMessageType(message.Document).
 		WithCorrelationId(msg.GetHeader().Get(message.HeaderCorrelationId))
+
+	if msg.GetInternalReplyChannel() != nil {
+		resultMessageBuilder.WithChannelName(msg.GetInternalReplyChannel().Name())
+	}
 
 	if replyToMessage := msg.GetHeader().Get(message.HeaderReplyTo); replyToMessage != "" {
 		resultMessageBuilder.WithChannelName(replyToMessage)

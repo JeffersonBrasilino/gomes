@@ -227,10 +227,16 @@ func (b *gatewayBuilder) Build(
 		if err != nil {
 			return nil, fmt.Errorf("[gateway-builder] [dead-letter] %s", err)
 		}
+
+		dlq, ok := deadLetterChannel.(message.PublisherChannel)
+		if !ok {
+			return nil, fmt.Errorf("[gateway-builder] channel %q is not PublisherChannel", b.deadLetterChannel)
+		}
+
 		messageRouter = router.NewRouter().
 			AddHandler(
 				handler.NewDeadLetter(
-					deadLetterChannel.(message.PublisherChannel),
+					dlq,
 					messageRouter,
 				),
 			)

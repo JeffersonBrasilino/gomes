@@ -3,6 +3,7 @@ package endpoint_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jeffersonbrasilino/gomes/container"
@@ -113,6 +114,27 @@ func TestMessageBuilder_WithDeadLetterChannel(t *testing.T) {
 			Build(container)
 		if err == nil {
 			t.Error("Build should return an error if dead letter channel does not exist")
+		}
+	})
+
+	// Covers D-04: a misconfigured dead letter channel (wrong type in the
+	// container) must surface as a descriptive build error, not a panic.
+	t.Run("should return error if dead letter channel is not a PublisherChannel", func(t *testing.T) {
+		container := container.NewGenericContainer[any, any]()
+		container.Set("badDeadLetterChannel", struct{}{})
+
+		result, err := endpoint.NewGatewayBuilder("ref", "channel").
+			WithDeadLetterChannel("badDeadLetterChannel").
+			Build(container)
+
+		if err == nil {
+			t.Fatal("Build should return an error when dead letter channel is not a PublisherChannel")
+		}
+		if !strings.Contains(err.Error(), "is not PublisherChannel") {
+			t.Errorf("expected 'is not PublisherChannel' error, got: %v", err)
+		}
+		if result != nil {
+			t.Error("Build should return nil gateway on error, got one")
 		}
 	})
 }
