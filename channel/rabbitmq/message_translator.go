@@ -64,6 +64,7 @@ func (m *MessageTranslator) FromMessage(
 		ContentType: "application/json",
 		Headers:     headers,
 		Body:        pld,
+		DeliveryMode: amqp.Persistent,
 	}, nil
 }
 
