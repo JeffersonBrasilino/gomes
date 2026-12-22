@@ -48,8 +48,9 @@ func NewAcknowledgeHandler(
 	return &acknowledgeHandler{channelAdapter: channel, handler: handler}
 }
 
-// Handle processes a message through the wrapped handler and automatically
-// acknowledges it after processing, regardless of success or failure.
+// Handle processes a message through the wrapped handler and acknowledges it
+// only after successful processing. When the handler fails, the message is
+// returned uncommitted so the broker can redeliver it (at-least-once).
 //
 // Parameters:
 //   - ctx: Context for timeout/cancellation control
@@ -63,6 +64,11 @@ func (h *acknowledgeHandler) Handle(
 	msg *message.Message,
 ) (*message.Message, error) {
 	resultMessage, err := h.handler.Handle(ctx, msg)
+
+	if err != nil {
+		return resultMessage, err
+	}
+
 	errC := h.channelAdapter.CommitMessage(msg)
 	if errC != nil {
 		slog.Error("[acknowledgeHandler-handler] failed to acknowledge message:",

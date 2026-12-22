@@ -155,8 +155,8 @@ func TestAcknowledgeHandler_Handle(t *testing.T) {
 			t.Error("Handle should return nil result when handler fails")
 		}
 
-		if !mockChannel.committed {
-			t.Error("Channel should have been committed even when handler fails")
+		if mockChannel.committed {
+			t.Error("Channel should NOT have been committed when handler fails")
 		}
 	})
 
@@ -190,8 +190,8 @@ func TestAcknowledgeHandler_Handle(t *testing.T) {
 			t.Error("Handle should return nil result when handler fails")
 		}
 
-		if !mockChannel.committed {
-			t.Error("Channel should have been attempted to commit")
+		if mockChannel.committed {
+			t.Error("Channel should NOT have been attempted to commit when handler fails")
 		}
 	})
 
@@ -223,8 +223,8 @@ func TestAcknowledgeHandler_Handle(t *testing.T) {
 			t.Error("Handle should return nil result when context is canceled")
 		}
 
-		if !mockChannel.committed {
-			t.Error("Channel should have been committed even when context is canceled")
+		if mockChannel.committed {
+			t.Error("Channel should NOT have been committed when context is canceled")
 		}
 	})
 
